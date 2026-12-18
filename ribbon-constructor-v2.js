@@ -884,8 +884,10 @@ const state = {
   print:"gold"
 };
 
-const galleryCache =
-  new Map();
+const galleryManifestTTL = 10000;
+let galleryManifest = null;
+let galleryManifestRequest = null;
+let galleryRenderId = 0;
 
 let galleryPhotos = [];
 
@@ -1164,301 +1166,154 @@ function renderChoices(
    GITHUB PHOTOS
 ========================================================= */
 
-async function getPhotos(key) {
-
-  if (galleryCache.has(key)) {
-    return galleryCache.get(key);
+async function getPhotoManifest() {
+  if (galleryManifest && Date.now() - galleryManifest.loadedAt < galleryManifestTTL) {
+    return galleryManifest;
   }
+  if (galleryManifestRequest) return galleryManifestRequest;
 
-  /*
-    Вместо GitHub API используем общий photos.json.
-    Это устраняет ошибку HTTP 403 на публичной странице Tilda.
-  */
+  const url = "https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" +
+    GITHUB_REPO + "/" + GITHUB_BRANCH + "/photos.json?v=" + Date.now();
 
-  const manifestUrl =
-    "https://raw.githubusercontent.com/" +
-    GITHUB_OWNER +
-    "/" +
-    GITHUB_REPO +
-    "/" +
-    GITHUB_BRANCH +
-    "/photos.json?v=" +
-    Date.now();
-
-  const response =
-    await fetch(
-      manifestUrl,
-      {
-        cache:"no-store"
-      }
-    );
-
-  if (!response.ok) {
-    throw new Error(
-      "Photo manifest HTTP " +
-      response.status
-    );
-  }
-
-  const data =
-    await response.json();
-
-  if (
-    !data ||
-    !Array.isArray(data.photos)
-  ) {
-    throw new Error(
-      "Некорректный photos.json"
-    );
-  }
-
-  const folderPrefix =
-    key + "/";
-
-  const imageExtensions =
-    /\.(jpg|jpeg|png|webp|gif)$/i;
-
-  const photos =
-    data.photos
-
-      .filter(path => {
-        return (
-          typeof path === "string" &&
-          path.startsWith(folderPrefix) &&
-          imageExtensions.test(path)
-        );
-      })
-
-      .sort((a,b) => {
-        return a.localeCompare(
-          b,
-          undefined,
-          {
-            numeric:true,
-            sensitivity:"base"
-          }
-        );
-      })
-
-      .map(path => {
-        return (
-          "https://raw.githubusercontent.com/" +
-          GITHUB_OWNER +
-          "/" +
-          GITHUB_REPO +
-          "/" +
-          GITHUB_BRANCH +
-          "/" +
-          path
-            .split("/")
-            .map(encodeURIComponent)
-            .join("/")
-        );
-      });
-
-  galleryCache.set(
-    key,
-    photos
-  );
-
-  return photos;
-
-}
-
-
-/* =========================================================
-   GALLERY
-========================================================= */
-
-async function renderGallery() {
-
-  const content =
-    document.getElementById(
-      "prGalleryContent"
-    );
-
-  const combination =
-    document.getElementById(
-      "prCombination"
-    );
-
-
-  const ribbon =
-    find(
-      ribbonColors,
-      state.ribbon
-    );
-
-  const print =
-    find(
-      printColors,
-      state.print
-    );
-
-  const key =
-    galleryKey();
-
-
-  combination.textContent =
-    ribbon.name +
-    " + " +
-    print.name;
-
-
-  content.innerHTML = `
-    <div class="pr-gallery-status">
-
-      <span class="pr-loader"></span>
-
-      <strong>
-        Загружаем примеры
-      </strong>
-
-      Ищем фотографии выбранного сочетания.
-
-    </div>
-  `;
-
+  galleryManifestRequest = (async () => {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error("Photo manifest HTTP " + response.status);
+    const data = await response.json();
+    if (!data || !Array.isArray(data.photos)) {
+      throw new Error("Некорректный photos.json");
+    }
+    const revision = typeof data.revision === "string" &&
+      /^[a-f0-9]{40}$/i.test(data.revision) ? data.revision : null;
+    galleryManifest = { photos: data.photos, revision, loadedAt: Date.now() };
+    return galleryManifest;
+  })();
 
   try {
-
-    const photos =
-      await getPhotos(key);
-
-
-    if (
-      key !== galleryKey()
-    ) {
-      return;
-    }
-
-
-    galleryPhotos =
-      photos;
-
-
-    if (!photos.length) {
-
-      content.innerHTML = `
-        <div class="pr-gallery-status">
-
-          <strong>
-            Для этого сочетания пока нет фотографий
-          </strong>
-
-          Вы можете посмотреть сочетание цветов
-          на превью выше.
-
-        </div>
-      `;
-
-      return;
-
-    }
-
-
-    const grid =
-      document.createElement(
-        "div"
-      );
-
-    grid.className =
-      "pr-gallery";
-
-
-    photos.forEach(
-      (url,index) => {
-
-        const button =
-          document.createElement(
-            "button"
-          );
-
-        button.type =
-          "button";
-
-        button.className =
-          "pr-photo";
-
-
-        const img =
-          document.createElement(
-            "img"
-          );
-
-        img.src =
-          url;
-
-        img.loading =
-          "lazy";
-
-        img.decoding =
-          "async";
-
-        img.alt =
-          ribbon.name +
-          " + " +
-          print.name;
-
-
-        button.appendChild(
-          img
-        );
-
-
-        button.addEventListener(
-          "click",
-          () => {
-
-            openPhoto(
-              index
-            );
-
-          }
-        );
-
-
-        grid.appendChild(
-          button
-        );
-
-      }
-    );
-
-
-    content.innerHTML =
-      "";
-
-    content.appendChild(
-      grid
-    );
-
+    return await galleryManifestRequest;
+  } finally {
+    galleryManifestRequest = null;
   }
-
-  catch(error) {
-
-    console.error(
-      "Packaging ribbon gallery:",
-      error
-    );
-
-
-    content.innerHTML = `
-      <div class="pr-gallery-status">
-
-        <strong>
-          Не удалось загрузить фотографии
-        </strong>
-
-        Попробуйте немного позже.
-
-      </div>
-    `;
-
-  }
-
 }
 
+async function getPhotos(key) {
+  const manifest = await getPhotoManifest();
+  const base = "https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" +
+    GITHUB_REPO + "/" + (manifest.revision || GITHUB_BRANCH) + "/";
+  const suffix = manifest.revision ? "" : "?v=" + manifest.loadedAt;
+  const prefix = key + "/";
+  const paths = [...new Set(manifest.photos.filter(path =>
+    typeof path === "string" && path.startsWith(prefix) &&
+    /\.(jpg|jpeg|png|webp|gif|avif)$/i.test(path) &&
+    path.split("/").every(part => part && part !== "." && part !== "..")
+  ))];
+  // Сохраняем исходную сортировку photos.json (новые фотографии первыми).
+  return paths.map(path => base + path.split("/").map(encodeURIComponent).join("/") + suffix);
+}
+
+function loadGalleryImage(url, alt) {
+  return new Promise(resolve => {
+    const img = document.createElement("img");
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      finish(null);
+      img.removeAttribute("src");
+    }, 20000);
+    img.alt = alt;
+    img.decoding = "async";
+    img.onload = () => finish(img.naturalWidth > 0 ? img : null);
+    img.onerror = () => finish(null);
+    img.src = url;
+  });
+}
+
+function emptyGallery(content) {
+  content.innerHTML = `
+    <div class="pr-gallery-status">
+      <strong>Для этого сочетания пока нет фотографий</strong>
+      Вы можете посмотреть сочетание цветов на превью выше.
+    </div>`;
+}
+
+async function renderGallery() {
+  const content = document.getElementById("prGalleryContent");
+  const combination = document.getElementById("prCombination");
+  const ribbon = find(ribbonColors, state.ribbon);
+  const print = find(printColors, state.print);
+  const key = galleryKey();
+  const renderId = ++galleryRenderId;
+  const isCurrent = () => renderId === galleryRenderId && key === galleryKey();
+  const alt = ribbon.name + " + " + print.name;
+
+  combination.textContent = alt;
+  if (lightbox.classList.contains("open")) closePhoto();
+  galleryPhotos = [];
+  photoIndex = 0;
+  content.innerHTML = `
+    <div class="pr-gallery-status">
+      <span class="pr-loader"></span>
+      <strong>Загружаем примеры</strong>
+      Ищем фотографии выбранного сочетания.
+    </div>`;
+
+  try {
+    const photos = await getPhotos(key);
+    if (!isCurrent()) return;
+    if (!photos.length) {
+      emptyGallery(content);
+      return;
+    }
+
+    // Не создаём карточки, пока браузер не подтвердит загрузку изображения.
+    // Ограничиваем число одновременных запросов и сохраняем порядок.
+    const loaded = new Array(photos.length);
+    let next = 0;
+    async function worker() {
+      while (isCurrent() && next < photos.length) {
+        const index = next++;
+        const img = await loadGalleryImage(photos[index], alt);
+        if (img) loaded[index] = { url: photos[index], img };
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(6, photos.length) }, worker));
+    if (!isCurrent()) return;
+
+    const available = loaded.filter(Boolean);
+    galleryPhotos = available.map(item => item.url);
+    if (!available.length) {
+      emptyGallery(content);
+      return;
+    }
+
+    const grid = document.createElement("div");
+    grid.className = "pr-gallery";
+    available.forEach(({ img }, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "pr-photo";
+      button.appendChild(img);
+      button.addEventListener("click", () => openPhoto(index));
+      grid.appendChild(button);
+    });
+    content.innerHTML = "";
+    content.appendChild(grid);
+  } catch (error) {
+    if (!isCurrent()) return;
+    console.error("Packaging ribbon gallery:", error);
+    content.innerHTML = `
+      <div class="pr-gallery-status">
+        <strong>Не удалось загрузить фотографии</strong>
+        Попробуйте немного позже.
+      </div>`;
+  }
+}
 
 /* =========================================================
    LIGHTBOX
